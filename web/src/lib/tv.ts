@@ -13,6 +13,8 @@ import { createStore } from "./store"
 type AndroidBridge = {
     keepAwake?: (on: boolean) => void
     installApk?: (path: string) => void
+    // Android's own player, behind the page (lib/nativeVideo).
+    video?: (key: string, json: string) => void
 }
 
 declare global {
