@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom"
+import { nativeVideo, nativeVideoOn } from "@/lib/nativeVideo"
 import Hls from "hls.js"
 import { ChevronDown, ChevronUp, Star, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -35,6 +37,7 @@ export function LivePlayer({
     onFavourite: (on: boolean) => void
 }) {
     const video = useRef<HTMLVideoElement>(null)
+    const [native] = useState(nativeVideoOn)
     const stage = useRef<HTMLDivElement>(null)
     const [attempt, setAttempt] = useState<Try | null>(null)
     const [error, setError] = useState("")
@@ -112,7 +115,11 @@ export function LivePlayer({
         const onError = () => fail("didn't play")
         v.addEventListener("playing", onPlaying)
         v.addEventListener("error", onError)
-        if (mode === "hls" && play.hls) {
+        const url = mode === "hls" ? play.hls : play.convert && `${play.convert}&start=0`
+        const player = native && url ? nativeVideo(v) : null
+        if (player && url) {
+            player.open(url, { start: 0, hls: mode === "hls" })
+        } else if (mode === "hls" && play.hls) {
             if (Hls.isSupported()) {
                 hls = new Hls({ maxBufferLength: 30, maxBufferSize: 30 * 1000 * 1000, backBufferLength: 30, manifestLoadingTimeOut: 12_000, liveSyncDurationCount: 3 })
                 let recoveries = 0
@@ -142,6 +149,10 @@ export function LivePlayer({
             v.removeEventListener("playing", onPlaying)
             v.removeEventListener("error", onError)
             hls?.destroy()
+            if (player) {
+                player.close()
+                return
+            }
             v.removeAttribute("src")
             v.load()
         }
@@ -193,7 +204,7 @@ export function LivePlayer({
 
     const playing = attempt?.play
     const backup = playing && playing.key !== channel.key
-    return (
+    const overlay = (
         <div ref={stage} data-player-overlay className="on-dark fixed inset-0 z-[80] bg-black fade-in" onPointerMove={() => setBar(true)}>
             <video ref={video} className="size-full bg-black" controls={started} autoPlay playsInline />
             {!started && !error && (
@@ -244,4 +255,5 @@ export function LivePlayer({
             </div>
         </div>
     )
+    return native ? createPortal(overlay, document.body) : overlay
 }

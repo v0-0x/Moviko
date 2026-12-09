@@ -30,7 +30,9 @@ import { forwardRef, memo, useCallback, useEffect, useMemo, useRef, useState } f
 import { toast } from "@/lib/toast"
 import { api, ApiError, qs } from "@/lib/api"
 import { episodeIndex, formatKey, mediaIsShow, nextEpisode, splitKey } from "@/lib/ids"
-import { markNoPicture, pictureState, prefersHls, randomId, setSoftwareVideo, softwareVideo, videoCaps, videoFormat } from "@/lib/playback"
+import { NativeSubtitles } from "./NativeSubtitles"
+import { nativeVideo, nativeVideoAvailable, nativeVideoOn, setNativeVideo } from "@/lib/nativeVideo"
+import { forgetNoPicture, markNoPicture, pictureState, prefersHls, randomId, setSoftwareVideo, softwareVideo, videoCaps, videoFormat } from "@/lib/playback"
 import { canPip, closeMini, expandMini, openMini } from "@/lib/pip"
 import { isItem, itemLabel, playlistNext, playlistStore } from "@/lib/playlist"
 import { useSettings, useStatus } from "@/lib/queries"
@@ -244,7 +246,12 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
     // for a source from here (or a blob: hls.js's): another site's, without
     // CORS, would go silent through Web Audio (see onLoadStart).
     const [boost, setBoost] = useState(() => readLocal("kumobox-volume-boost") === "1")
-    const [boostOk, setBoostOk] = useState(true)
+    const [native] = useState(() => {
+        const on = nativeVideoOn()
+        if (on) forgetNoPicture()
+        return on
+    })
+    const [boostOk, setBoostOk] = useState(!native)
     const maxVolume = boost && boostOk ? 3 : 1
     const [volume, setVolume] = useState(() => Math.min(readLocal("kumobox-volume-boost") === "1" ? 3 : 1, Number(readLocal("kumobox-volume") ?? 1)))
     const [stats, setStats] = useState(() => readLocal("kumobox-player-stats") === "1")
@@ -299,13 +306,16 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
     const source = req.kind === "local" ? "local" : "stream"
     // Safari and iPhone/iPad get converted files as HLS (see lib/playback).
     const hlsMode = useMemo(() => prefersHls(), [])
-    const allCaps = useMemo(() => videoCaps(hlsMode && Hls.isSupported() ? "mse" : "element"), [hlsMode])
+    const allCaps = useMemo(() => {
+        const caps = videoCaps(hlsMode && Hls.isSupported() ? "mse" : "element")
+        return native && !caps.includes("mkv") ? [...caps, "mkv"] : caps
+    }, [hlsMode, native])
     // Formats that showed no picture here: converted (see the picture
     // watchdog). And, last, the video converted in software rather than by
     // the computer's encoder: kept for this device once chosen.
     const [noPic, setNoPic] = useState<string[]>([])
     const caps = useMemo(() => allCaps.filter(c => !noPic.includes(c)), [allCaps, noPic])
-    const [software, setSoftware] = useState(() => softwareVideo())
+    const [software, setSoftware] = useState(() => !native && softwareVideo())
     const clientId = useMemo(() => randomId(), [])
     // What ffmpeg converts when the browser can't play it as it is: the file,
     // or the stream's link as the server named it.
@@ -359,7 +369,7 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
                     // Converted in software on this device (Grey picture?): always
                     // converted, never the file as it is.
                     const m =
-                        softwareVideo() && res.probe.video?.length ? "transcode" : ai === 0 && res.probe.method === "direct" ? "direct" : res.probe.method === "direct" ? "remux" : res.probe.method
+                        !native && softwareVideo() && res.probe.video?.length ? "transcode" : ai === 0 && res.probe.method === "direct" ? "direct" : res.probe.method === "direct" ? "remux" : res.probe.method
                     setMethod(m)
                     // Ignore saved positions past the end of this file (kept when
                     // its length isn't known).
@@ -719,6 +729,14 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
         const resume = convHls ? Math.max(0, offset - stream!.base) : method !== "direct" ? 0 : startAt.current
         expected.current = (method !== "direct" && stream ? stream.base : offset) + resume
         const isHls = convHls || (req.kind === "stream" && method === "direct" && (src?.type === "m3u8" || /m3u8/i.test(src?.originalUrl ?? "")))
+        if (native) {
+            const player = nativeVideo(v)
+            player.open(videoSrc, { start: resume, hls: isHls })
+            v.volume = Math.min(1, volume)
+            v.playbackRate = rate
+            v.play().catch(() => {})
+            return () => player.close()
+        }
         let onMeta: (() => void) | null = null
         if (isHls && Hls.isSupported()) {
             // A local session's playlist grows while it's converted: give a
@@ -823,7 +841,8 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
     useEffect(() => {
         const v = videoRef.current
         // Not for a file without video (sound only).
-        if (!v || !videoSrc || req.kind !== "local" || pictureTries.current >= 4 || (probe && !probe.video?.length)) return
+        // Nor with Android's player: the page doesn't draw that video.
+        if (!v || !videoSrc || native || req.kind !== "local" || pictureTries.current >= 4 || (probe && !probe.video?.length)) return
         // Frames shown (requestVideoFrameCallback), or else decoded.
         const rvfc = "requestVideoFrameCallback" in v
         let frames = 0
@@ -965,8 +984,9 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
                 /* ignore bad cue */
             }
         }
-        tr.mode = "showing"
-    }, [cues, base, videoKey, delay, subStyle])
+        // Over Android's player, the page draws them (NativeSubtitles).
+        tr.mode = native ? "hidden" : "showing"
+    }, [cues, base, videoKey, delay, subStyle, native])
     // Subtitles earlier or later (z / x, or the subtitles menu): kept for the
     // movie or show.
     const moveSubs = (by: number) => {
@@ -1775,7 +1795,7 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
                 onLoadStart={e => {
                     const v = e.currentTarget
                     const ok = sameOrigin(v.currentSrc)
-                    setBoostOk(ok)
+                    setBoostOk(!native && ok)
                     // Routed through Web Audio for an earlier source: this
                     // one would be silent there. A new video element.
                     if (!ok && audioGraph.current?.el === v) setVideoKey(k => k + 1)
@@ -1866,6 +1886,7 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
                 }}
             />
 
+            {native && <NativeSubtitles video={videoRef} cues={cues} base={base} delay={delay} style={subStyle} lifted={controls && !mini} />}
             {stats && <StatsOverlay video={videoRef} rows={statsRows} mini={mini} />}
             <input
                 ref={subFileInput}
@@ -2203,7 +2224,22 @@ function Player({ req, onClose, mini, stage }: { req: PlayerRequest; onClose: ()
                                             <DropdownSeparator />
                                         </>
                                     )}
-                                    {req.kind === "local" && !!probe?.video?.length && (
+                                    {nativeVideoAvailable && (
+                                        <>
+                                            <DropdownItem
+                                                onSelect={() => {
+                                                    // Opened again from here, by the other player.
+                                                    setNativeVideo(!native)
+                                                    note(native ? "Android's video player turned off on this device" : "Android's video player turned on on this device")
+                                                    playerStore.set(handOver())
+                                                }}
+                                            >
+                                                {native ? "● Android's video player (turn off)" : "No picture? Use Android's video player"}
+                                            </DropdownItem>
+                                            <DropdownSeparator />
+                                        </>
+                                    )}
+                                    {req.kind === "local" && !native && !!probe?.video?.length && (
                                         <>
                                             <DropdownItem
                                                 onSelect={() => {

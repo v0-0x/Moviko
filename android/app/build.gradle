@@ -61,3 +61,11 @@ android {
         abortOnError false
     }
 }
+
+dependencies {
+    // Android's own video player (NativeVideo.java): videos play on it, under
+    // the page, as the Fire TV's WebView shows no picture of them.
+    implementation 'androidx.media3:media3-datasource-okhttp:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
+}
